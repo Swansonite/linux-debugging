@@ -900,10 +900,43 @@ Just as expected, removing `wait_for_children(ALL_CHILDREN)` eliminated the hang
 So simply reverting that change isn't a complete fix. The goal is to resolve the hang while preserving the behavior that `aedad47f` originally fixed.
 
 
-At this point, I have a better understanding of the regression and its root cause. My next step is to experiment with a possible patch and perform some A/B testing to see whether I can fix the hang without reintroducing the original issue.
+### Additional pipe handling and input-file testing
 
-I have identified a few possible approaches and will evaluate them through implementation and regression testing. I'll continue exploring them as time allows, and hopefully share what I learn along the way, including any unsuccessful attempts.
+The more I looked into this regression, the more curious I became
+about how crash handles different combinations of pipes, input
+files, and output redirection.
 
+So I decided to expand my testing a little further.
+
+I put together 24 test cases and ran them against an unmodified
+upstream build of crash (852e850).
+
+Along the way, I noticed some interesting behavior when redirecting
+the output of input files containing piped commands to a file.
+I would like to look into this further.
+
+I have included my testing notes, commands, results, and some
+additional debugging information below.
+
+- [Pipe Handling and Input-File Execution Testing | Unmodified Upstream Baseline](pipe-handling-testing/pipe-handling-baseline-852e850.txt)
+
+### Evaluating proposed upstream patches
+
+While I was working on this investigation, Seiji Nishikawa submitted
+a two-patch series to the crash-utility mailing list addressing
+the original regression and another hang involving the last piped
+command in an input file.
+
+Interestingly enough, I had also encountered this second hang
+while experimenting with a possible fix of my own.
+
+I have since applied both of Seiji's v2 patches to a separate
+testing branch using the same upstream commit (852e850).
+
+I plan to repeat all 24 tests under the same conditions and
+compare the results against my original baseline.
+
+I'll continue documenting my findings as time allows.
 
 
 _"Curiouser and curiouser!"_

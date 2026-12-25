@@ -1,0 +1,1163 @@
+
+=========================================================================================
+CRASH UTILITY | PIPE HANDLING AND INPUT-FILE EXECUTION TESTING
+UNMODIFIED UPSTREAM BASELINE
+=========================================================================================
+
+PURPOSE
+
+Establish a behavioral baseline of pipe handling and input-file execution
+in the unmodified upstream Crash utility.
+
+The investigation originated from the regression introduced by commit
+aedad47f and subsequently expanded to evaluate additional execution paths
+and interactions involving:
+
+  - Ordinary command-line pipelines
+  - Input-file execution
+  - Consecutive piped commands
+  - Nested and multi-stage pipelines
+  - Output routing and file redirection
+  - Child process synchronization
+  - Pipeline termination and cleanup
+  - Interrupt handling
+  - File descriptor management
+  - Repeated pipeline execution
+
+The objective is to document existing behavior, identify reproducible
+issues, and establish a reference for evaluating proposed upstream
+patches and potential follow-up changes.
+
+These results will help distinguish pre-existing issues from regressions
+introduced by subsequent code changes.
+
+
+
+
+
+TEST DATE:          December 24, 2026
+TEST SYSTEM:        Fedora 45
+KERNEL:             7.3.10-300.fc45.x86_64
+ARCHITECTURE:       x86_64
+CRASH VERSION:      9.0.3++
+GDB VERSION:        16.2
+BUILD OPTIONS:      make DEBUG=1
+ANALYSIS TYPE:      Live system (/proc/kcore)
+
+UPSTREAM REPOSITORY:
+https://github.com/crash-utility/crash
+
+UPSTREAM COMMIT:
+852e8502a6663f55e9d866f58f9973c5955a1580
+
+REGRESSION-INTRODUCING COMMIT:
+aedad47f6408e03b8ed6008e2df7adcaa1dda9c1
+
+PATCHES APPLIED:    None
+TOTAL TEST CASES:   24
+
+
+
+
+
+=========================================================================================
+TEST 01: Ordinary command-line piping
+PURPOSE: Confirm that ordinary command-line piping works independently of input-file execution.
+
+-----------
+crash> sys | grep RELEASE
+     RELEASE: 7.3.10-300.fc45.x86_64
+crash> 
+
+
+
+RESULT: PASS
+
+
+
+
+=========================================================================================
+TEST 02: Multi-stage command-line piping
+PURPOSE: Verify that multiple consecutive pipes correctly filter output independently of input-file execution.
+
+-----------
+crash> kmem -i | grep FREE | grep SWAP
+    SWAP FREE  2097151         8 GB  100% of TOTAL SWAP
+crash> 
+
+
+RESULT: PASS
+
+
+
+
+=========================================================================================
+TEST 03: Plain input-file execution
+PURPOSE: Confirm normal input-file execution works before introducing inner or outer pipes.
+
+
+-----------
+crash> !cat ../../inputs/test-plain
+kmem -i
+
+-----------
+crash> < ../../inputs/test-plain
+crash> kmem -i
+                 PAGES        TOTAL      PERCENTAGE
+    TOTAL MEM  2919208      11.1 GB         ----
+         FREE   961129       3.7 GB   32% of TOTAL MEM
+         USED  1958079       7.5 GB   67% of TOTAL MEM
+      BUFFERS     1092       4.3 MB    0% of TOTAL MEM
+       CACHED  1069378       4.1 GB   36% of TOTAL MEM
+         SLAB    47821     186.8 MB    1% of TOTAL MEM
+
+   TOTAL HUGE        0            0         ----
+    HUGE FREE        0            0    0% of TOTAL HUGE
+
+   TOTAL SWAP  2097151         8 GB         ----
+    SWAP USED        0            0    0% of TOTAL SWAP
+    SWAP FREE  2097151         8 GB  100% of TOTAL SWAP
+
+ COMMIT LIMIT  3556755      13.6 GB         ----
+    COMMITTED   859989       3.3 GB   24% of TOTAL LIMIT
+crash> 
+
+
+
+RESULT: PASS
+
+
+
+
+=========================================================================================
+TEST 04: Consecutive GDB-backed input-file pipes
+PURPOSE: Verify that the original missing-output issue addressed by commit aedad47f   
+         remains resolved in the current upstream baseline.
+
+-----------
+crash> !cat ../../inputs/test-original
+p cpu_info:0 | grep 'x86 ='
+p cpu_info:0 | grep 'x86 ='
+crash> 
+
+
+-----------
+crash> < ../../inputs/test-original
+crash> p cpu_info:0 | grep 'x86 ='
+      x86 = 25 '\031',
+crash> p cpu_info:0 | grep 'x86 ='
+      x86 = 25 '\031',
+      
+-----------      
+crash> < ../../inputs/test-original
+crash> p cpu_info:0 | grep 'x86 ='
+      x86 = 25 '\031',
+crash> p cpu_info:0 | grep 'x86 ='
+      x86 = 25 '\031',
+crash> 
+
+
+RESULT: PASS --- 2/2 executions
+
+
+
+
+=========================================================================================
+TEST 05: Architecture-independent consecutive GDB-backed input-file pipes
+PURPOSE: Repeat the previous test using the architecture-independent expression    
+         from my historical RHEL 7 s390x regression testing
+
+
+
+-----------
+crash> !cat ../../inputs/test-original-portable
+p init_task.pid | grep '= 0'
+p init_task.pid | grep '= 0'
+
+
+-----------
+crash> p init_task.pid | grep '= 0'
+$5 = 0
+crash> p init_task.pid | grep '= 0'
+$6 = 0
+
+-----------
+crash> < ../../inputs/test-original-portable
+crash> p init_task.pid | grep '= 0'
+$7 = 0
+crash> p init_task.pid | grep '= 0'
+$8 = 0
+crash> 
+
+
+
+
+RESULT: PASS
+
+
+
+
+=========================================================================================
+TEST 06: Empty input file with an outer pipe
+PURPOSE: Establish the control case for the original regression by determining   
+         whether an empty input file completes successfully when its output is   
+         piped to an external command.
+
+
+-----------
+crash> !cat ../../inputs/test-empty
+crash> 
+
+
+-----------
+crash> < ../../inputs/test-empty | cat
+crash> 
+
+
+
+RESULT: PASS
+
+
+
+
+=========================================================================================
+TEST 07: Comment-only input file with an outer pipe
+PURPOSE: Reproduce my minimal regression case and determine whether the current    
+         upstream baseline still hangs without executing an actual Crash command.
+
+
+-----------
+crash> !cat ../../inputs/test-comment
+# comment
+crash> 
+
+
+
+-----------
+crash> < ../../inputs/test-comment | cat
+
+          \\ ⚠️⚠️⚠️  the command hung 
+
+
+
+RESULT: FAIL --- Hang reproduced
+
+
+_________________________
+Diagnostic 1 | Parent and child process states
+(from SSH `root user` session)
+
+-----------
+crash-upstream-dev:~# sudo ps -ww -p 42062 --ppid 42062 -o pid,ppid,stat,wchan:30,args
+    PID    PPID STAT WCHAN                          COMMAND
+  42062   42061 Sl+  poll_schedule_timeout.constpro /home/crashdev/development/crash/builds/upstream-852e850/crash /home/crashdev/development/crash/debuginfo/7.3.10-300.fc45.x86_64/usr/lib/debug/lib/modules/7.3.10-300.fc45.x86_64/vmlinux /proc/kcore
+  42122   42062 S+   pipe_wait_readable             cat
+
+
+_________________________
+Diagnostic 2 | Capture the Crash call stack
+
+-----------
+crash-upstream-dev:~# eu-stack -1 -v -p 42062
+TID 42062:
+#0  0x00007f61576f6342     __syscall_cancel_arch - /usr/lib64/libc.so.6
+    ../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S:56
+#1  0x00007f6157773013 - 1 internal_syscall_cancel - /usr/lib64/libc.so.6
+    ../sysdeps/unix/sysv/linux/sysdep-cancel.h:53:12
+#2  0x00007f6157773013 - 1 syscall_cancel - /usr/lib64/libc.so.6
+    ../sysdeps/unix/sysv/linux/sysdep-cancel.h:79:16
+#3  0x00007f6157773013 - 1 __GI___select - /usr/lib64/libc.so.6
+    ../sysdeps/unix/sysv/linux/select.c:69:11
+#4  0x0000000000ded781 - 1 stall - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/tools.c:6505:16
+#5  0x0000000000eef4d5 - 1 wait_for_children - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/cmdline.c:2282:3
+#6  0x0000000000ef40f1 - 1 restore_ifile_sanity - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/cmdline.c:1292:2
+#7  0x0000000000ef40f1 - 1 exec_input_file - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/cmdline.c:1455:3
+#8  0x0000000000dd9c70 - 1 main_loop - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/main.c:852:3
+#9  0x0000000000c0755a - 1 captured_main - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/gdb-16.2/gdb/main.c:1375:12
+#10 0x0000000000c0755a - 1 gdb_main(captured_main_args*) - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/gdb-16.2/gdb/main.c:1408:21
+#11 0x0000000000c075c5 - 1 gdb_main_entry - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/gdb-16.2/gdb/main.c:1435:19
+#12 0x000000000093e244 - 1 main - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/main.c:732:2
+#13 0x00007f615767d341 - 1 __libc_start_call_main - /usr/lib64/libc.so.6
+    ../sysdeps/nptl/libc_start_call_main.h:59:16
+#14 0x00007f615767d458 - 1 __libc_start_main_impl - /usr/lib64/libc.so.6
+    ../csu/libc-start.c:372:3
+#15 0x000000000093fca5 - 1 _start - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /usr/include/c++/16/bits/stl_deque.h:688:7
+crash-upstream-dev:~# 
+
+
+
+
+\\ The current upstream (852e850) baseline reproduces the same execution path documented in my original investigation.
+
+
+_________________________
+Diagnostic 3 | Verify shared pipe descriptors
+
+
+-----------
+crash-upstream-dev:~# ls -l /proc/42062/fd/* /proc/42122/fd/0 | grep -F 'pipe:['
+lr-x------. 1 root root 64 Dec 24 22:43 /proc/42062/fd/10 -> pipe:[38327]
+l-wx------. 1 root root 64 Dec 24 22:43 /proc/42062/fd/11 -> pipe:[38327]
+l-wx------. 1 root root 64 Dec 24 22:43 /proc/42062/fd/15 -> pipe:[37327] <--------------------<<<<<
+lr-x------. 1 root root 64 Dec 24 22:27 /proc/42062/fd/6 -> pipe:[38325]
+l-wx------. 1 root root 64 Dec 24 22:43 /proc/42062/fd/7 -> pipe:[38325]
+lr-x------. 1 root root 64 Dec 24 22:43 /proc/42062/fd/8 -> pipe:[38326]
+l-wx------. 1 root root 64 Dec 24 22:43 /proc/42062/fd/9 -> pipe:[38326]
+lr-x------. 1 root root 64 Dec 24 22:43 /proc/42122/fd/0 -> pipe:[37327] <--------------------<<<<<
+
+
+
+
+_________________________
+Diagnostic 4 | Confirm repeated child-process polling
+
+-----------
+crash-upstream-dev:~# timeout 2s strace -tt -T -p 42062 -e trace=wait4,waitid 2>&1 | head -20
+strace: Process 42062 attached
+22:45:11.487926 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000017>
+22:45:11.489089 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000010>
+22:45:11.490229 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000015>
+22:45:11.491380 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000017>
+22:45:11.492531 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000015>
+22:45:11.493685 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000015>
+22:45:11.494827 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000012>
+22:45:11.495920 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000012>
+22:45:11.497048 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000016>
+22:45:11.498196 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000016>
+22:45:11.499348 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000015>
+22:45:11.500520 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000020>
+22:45:11.501713 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000016>
+22:45:11.502878 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000014>
+22:45:11.504038 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000012>
+22:45:11.505225 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000019>
+22:45:11.506432 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000015>
+22:45:11.507650 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000021>
+22:45:11.508799 wait4(-1, 0x7fff2a3e7bcc, WNOHANG, NULL) = 0 <0.000012>
+crash-upstream-dev:~# 
+
+
+\\ The average interval between the captured calls is approximately 1.16 milliseconds,  
+\\ consistent with the previously identified stall(1000) execution path
+
+
+_________________________
+Conclusion
+
+Crash waits for its child process to terminate while retaining the write end of the pipe.
+Meanwhile, the outer `cat` process waits for input or EOF before terminating.
+
+Neither process can make progress under these conditions.
+
+The current upstream baseline reproduces the same execution path and circular wait
+documented in my original investigation.
+
+RESULT: FAIL ---  Original regression confirmed on upstream commit 852e850.
+
+
+_________________________
+Recovering the Crash session
+
+-----------
+crash> < ../../inputs/test-comment | cat
+^C
+crash> 
+
+
+
+
+
+=========================================================================================
+TEST 08: Input file without inner pipes combined with an outer pipe
+PURPOSE: Determine whether an input file containing an ordinary executable Crash command  
+         reproduces the regression without requiring nested pipelines.
+
+
+-----------
+crash> !cat ../../inputs/test-no-inner-pipe
+sys
+crash> 
+
+
+
+-----------
+crash> < ../../inputs/test-no-inner-pipe | cat
+
+
+          \\ ⚠️⚠️⚠️  the command hung 
+
+
+RESULT: FAIL --- Hang reproduced
+
+
+
+
+_________________________
+\\same execution path appears
+
+-----------
+crash-upstream-dev:~# eu-stack -1 -p 42062 | grep -E 'stall|wait_for_children|restore_ifile_sanity|exec_input_file'
+#2  0x0000000000ded781 stall
+#3  0x0000000000eef4d5 wait_for_children
+#4  0x0000000000ef40f1 exec_input_file
+crash-upstream-dev:~# 
+
+
+-----------
+crash> < ../../inputs/test-no-inner-pipe | cat
+^C
+crash> 
+
+
+
+=========================================================================================
+TEST 09: Seiji Nishikawa's first reproducer |  Input-file output piped to paste
+PURPOSE: Establish whether Seiji's first reported reproducer hangs on the current   
+         unmodified upstream baseline.
+
+-----------
+crash> !cat ../../inputs/seiji-plain 
+p nr_cpu_ids
+p jiffies
+p nr_cpu_ids
+crash> 
+
+
+-----------
+crash> < ../../inputs/seiji-plain | paste - -
+
+
+          \\ ⚠️⚠️⚠️  the command hung 
+
+
+RESULT: FAIL --- Hang reproduced
+
+
+-----------
+crash> < ../../inputs/seiji-plain | paste - -
+^C
+crash>
+
+
+
+
+=========================================================================================
+TEST 10: Seiji Nishikawa's second reproducer | Final input-file line contains a pipe
+PURPOSE: Establish baseline behavior when both the input-file invocation and its final  
+         command contain pipes.
+
+
+-----------
+crash> !cat ../../inputs/seiji-piped
+sys | grep CPUS
+sys | grep RELEASE
+crash> 
+
+-----------
+crash> < ../../inputs/seiji-piped | cat -n
+
+          \\ ⚠️⚠️⚠️  the command hung 
+
+
+RESULT: FAIL --- Hang reproduced
+
+_________________________
+crash-upstream-dev:~# eu-stack -1 -v -p 42062 | head -25
+TID 42062:
+#0  0x00007f61576f6342     __syscall_cancel_arch - /usr/lib64/libc.so.6
+    ../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S:56
+#1  0x00007f6157773013 - 1 internal_syscall_cancel - /usr/lib64/libc.so.6
+    ../sysdeps/unix/sysv/linux/sysdep-cancel.h:53:12
+#2  0x00007f6157773013 - 1 syscall_cancel - /usr/lib64/libc.so.6
+    ../sysdeps/unix/sysv/linux/sysdep-cancel.h:79:16
+#3  0x00007f6157773013 - 1 __GI___select - /usr/lib64/libc.so.6
+    ../sysdeps/unix/sysv/linux/select.c:69:11
+#4  0x0000000000ded781 - 1 stall - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/tools.c:6505:16
+#5  0x0000000000eef4d5 - 1 wait_for_children - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/cmdline.c:2282:3
+#6  0x0000000000ef40f1 - 1 restore_ifile_sanity - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/cmdline.c:1292:2
+#7  0x0000000000ef40f1 - 1 exec_input_file - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/cmdline.c:1455:3
+#8  0x0000000000dd9c70 - 1 main_loop - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/main.c:852:3
+#9  0x0000000000c0755a - 1 captured_main - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/gdb-16.2/gdb/main.c:1375:12
+#10 0x0000000000c0755a - 1 gdb_main(captured_main_args*) - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/gdb-16.2/gdb/main.c:1408:21
+#11 0x0000000000c075c5 - 1 gdb_main_entry - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/gdb-16.2/gdb/main.c:1435:19
+
+
+\\ execution path is identical to TEST 07
+
+-----------
+crash> < ../../inputs/seiji-piped | cat -n
+^C
+crash> 
+
+
+
+
+
+
+=========================================================================================
+TEST 11: Consecutive inner pipelines without an outer pipe
+PURPOSE: Establish whether Seiji's second input file executes correctly when        
+         the outer pipeline is removed, including cleanup of its final piped command.
+
+
+-----------
+crash> < ../../inputs/seiji-piped
+crash> sys | grep CPUS
+        CPUS: 8
+crash> sys | grep RELEASE
+     RELEASE: 7.3.10-300.fc45.x86_64
+crash> 
+
+
+-----------
+crash> < ../../inputs/seiji-piped
+crash> sys | grep CPUS
+        CPUS: 8
+crash> sys | grep RELEASE
+     RELEASE: 7.3.10-300.fc45.x86_64
+crash> 
+
+
+
+RESULT: PASS --- 2/2 executions
+
+
+
+=========================================================================================
+TEST 12: Inner pipelines combined with outer file redirection
+PURPOSE: Determine whether output from commands containing inner pipes is    
+         correctly routed to an outer output file.
+
+
+-----------
+crash> !cat ../../inputs/seiji-piped
+sys | grep CPUS
+sys | grep RELEASE
+crash> 
+
+
+-----------
+crash> < ../../inputs/seiji-piped > test-12-output.txt
+        CPUS: 8
+     RELEASE: 7.3.10-300.fc45.x86_64
+crash> 
+
+
+-----------
+crash> !cat -A test-12-output.txt
+crash> sys | grep CPUS$
+crash> sys | grep RELEASE$
+crash> 
+
+
+RESULT: FAIL ---  Pre-existing output-routing issue confirmed
+
+\\ redirecting the output of an input file containing piped commands does not capture 
+\\ the actual filtered results in the destination file
+
+
+
+
+=========================================================================================
+TEST 13: Plain input-file execution combined with outer file redirection
+PURPOSE: Establish a control case for TEST 12 by removing inner pipelines while   
+         retaining outer file redirection.
+
+
+-----------
+crash> !cat ../../inputs/test-no-inner-pipe
+sys
+crash> 
+
+
+-----------
+crash> < ../../inputs/test-no-inner-pipe > test-13-output.txt
+crash> 
+
+-----------
+crash> !cat test-13-output.txt
+crash> sys
+      KERNEL: /home/crashdev/development/crash/debuginfo/7.3.10-300.fc45.x86_64/usr/lib/debug/lib/modules/7.3.10-300.fc45.x86_64/vmlinux
+    DUMPFILE: /proc/kcore
+        CPUS: 8
+        DATE: Thu Dec 24 23:01:43 EST 2026
+      UPTIME: 01:19:36
+LOAD AVERAGE: 0.00, 0.00, 0.00
+       TASKS: 300
+    NODENAME: crash-upstream-dev
+     RELEASE: 7.3.10-300.fc45.x86_64
+     VERSION: #1 SMP PREEMPT_DYNAMIC Sat Dec 19 19:48:28 UTC 2026
+     MACHINE: x86_64  (3792 Mhz)
+      MEMORY: 11.7 GB
+crash> 
+
+
+
+
+
+RESULT: PASS
+
+
+
+
+=========================================================================================
+TEST 14: Single inner pipeline combined with outer file redirection
+PURPOSE: Isolate the output-routing issue using a single command and a simple cat   
+         pipeline, eliminating filtering and consecutive command execution as       
+         potential contributing factors.
+
+
+-----------
+crash> !cat ../../inputs/test-last-inner
+sys | cat
+crash> 
+
+
+
+-----------
+crash> < ../../inputs/test-last-inner > test-14-output.txt
+      KERNEL: /home/crashdev/development/crash/debuginfo/7.3.10-300.fc45.x86_64/usr/lib/debug/lib/modules/7.3.10-300.fc45.x86_64/vmlinux
+    DUMPFILE: /proc/kcore
+        CPUS: 8
+        DATE: Thu Dec 24 23:02:55 EST 2026
+      UPTIME: 01:20:48
+LOAD AVERAGE: 0.00, 0.00, 0.00
+       TASKS: 300
+    NODENAME: crash-upstream-dev
+     RELEASE: 7.3.10-300.fc45.x86_64
+     VERSION: #1 SMP PREEMPT_DYNAMIC Sat Dec 19 19:48:28 UTC 2026
+     MACHINE: x86_64  (3792 Mhz)
+      MEMORY: 11.7 GB
+crash> 
+
+
+
+-----------
+crash> !cat test-14-output.txt
+crash> sys | cat
+crash> 
+
+
+
+
+RESULT: FAIL ---  Pre-existing output-routing issue reproduced
+
+
+
+
+=========================================================================================
+TEST 15: Inner pipeline followed by a trailing comment with outer file redirection
+PURPOSE: Determine whether the output-routing issue is influenced by final-line    
+         cleanup or occurs independently of the inner pipeline's position within   
+         the input file.
+
+
+
+-----------
+crash> !cat ../../inputs/test-last-inner-comment
+sys | cat
+# comment
+crash> 
+
+
+
+-----------
+crash> < ../../inputs/test-last-inner-comment > test-15-output.txt
+      KERNEL: /home/crashdev/development/crash/debuginfo/7.3.10-300.fc45.x86_64/usr/lib/debug/lib/modules/7.3.10-300.fc45.x86_64/vmlinux
+    DUMPFILE: /proc/kcore
+        CPUS: 8
+        DATE: Thu Dec 24 23:04:27 EST 2026
+      UPTIME: 01:22:20
+LOAD AVERAGE: 0.00, 0.00, 0.00
+       TASKS: 302
+    NODENAME: crash-upstream-dev
+     RELEASE: 7.3.10-300.fc45.x86_64
+     VERSION: #1 SMP PREEMPT_DYNAMIC Sat Dec 19 19:48:28 UTC 2026
+     MACHINE: x86_64  (3792 Mhz)
+      MEMORY: 11.7 GB
+crash> 
+
+
+-----------
+crash> !cat test-15-output.txt
+crash> sys | cat
+crash> 
+
+
+RESULT: FAIL ----  Output-routing issue reproduced
+
+
+
+
+=========================================================================================
+TEST 16: Slow inner pipeline synchronization
+PURPOSE: Determine whether Crash waits for an inner pipeline to complete before    
+         executing the subsequent input-file command.
+
+
+-----------
+crash> !cat ../../inputs/test-slow-inner
+sys | awk 'END { system("sleep 3"); print "INNER_DONE" }'
+sys
+# End of test
+crash> 
+
+
+-----------
+crash> < ../../inputs/test-slow-inner
+crash> sys | awk 'END { system("sleep 3"); print "INNER_DONE" }'
+INNER_DONE
+crash> sys
+      KERNEL: /home/crashdev/development/crash/debuginfo/7.3.10-300.fc45.x86_64/usr/lib/debug/lib/modules/7.3.10-300.fc45.x86_64/vmlinux
+    DUMPFILE: /proc/kcore
+        CPUS: 8
+        DATE: Thu Dec 24 23:09:31 EST 2026
+      UPTIME: 01:27:24
+LOAD AVERAGE: 0.00, 0.00, 0.00
+       TASKS: 300
+    NODENAME: crash-upstream-dev
+     RELEASE: 7.3.10-300.fc45.x86_64
+     VERSION: #1 SMP PREEMPT_DYNAMIC Sat Dec 19 19:48:28 UTC 2026
+     MACHINE: x86_64  (3792 Mhz)
+      MEMORY: 11.7 GB
+crash> 
+
+
+
+RESULT: PASS 
+
+
+
+
+=========================================================================================
+TEST 17: Dependent command execution
+PURPOSE: Verify that a subsequent command can reliably consume data generated by a    
+         preceding asynchronous pipeline.
+
+
+-----------
+crash> !cat ../../inputs/test-dependent
+sys | awk 'END { system("sleep 3"); print "DONE" > "test-dependent-result" }'
+!cat test-dependent-result > test-dependent-observed
+crash> 
+
+
+-----------
+crash> < ../../inputs/test-dependent | sleep 1
+crash> 
+
+
+-----------
+crash> !head -v test-dependent-result test-dependent-observed
+==> test-dependent-result <==
+DONE
+
+==> test-dependent-observed <==
+DONE
+crash> 
+
+
+-----------
+crash> !wc -c test-dependent-result test-dependent-observed
+ 5 test-dependent-result
+ 5 test-dependent-observed
+10 total
+crash> 
+
+
+
+RESULT: PASS
+
+
+
+
+=========================================================================================
+TEST 18: Input-file execution without an outer pipe
+
+
+-----------
+crash> !cat ../../inputs/xfs-input
+mount | grep ' xfs '
+log | grep -i xfs
+crash> 
+
+
+-----------
+crash> < ../../inputs/xfs-input
+crash> mount | grep ' xfs '
+ffff8dd78331be00 ffff8dd786d52800 xfs    /dev/mapper/fedora-root /         
+ffff8dd782329c80 ffff8dd7880bc800 xfs    /dev/vda2 /boot     
+ffff8dd78eadc900 ffff8dd786d57800 xfs    /dev/vdb  /home/crashdev/development
+crash> log | grep -i xfs
+[    2.839505] SGI XFS with ACLs, security attributes, realtime, scrub, repair, quota, no debug enabled
+[    2.842748] XFS (dm-0): Mounting V5 Filesystem e2358222-6e8c-4b59-910c-cb4da63c4e10
+[    2.847394] XFS (dm-0): Ending clean mount
+[    4.467359] XFS (vda2): Mounting V5 Filesystem b4642c59-467a-46f8-a037-f7b7132108c8
+[    4.475452] XFS (vda2): Ending clean mount
+[  195.697346] XFS (vdb): Mounting V5 Filesystem 394bb0fa-542b-4494-8733-a82d110614d2
+[  195.698960] XFS (vdb): Ending clean mount
+[  327.313945] XFS (vdb): Unmounting Filesystem 394bb0fa-542b-4494-8733-a82d110614d2
+[  343.129632] XFS (vdb): Mounting V5 Filesystem 394bb0fa-542b-4494-8733-a82d110614d2
+[  343.131755] XFS (vdb): Ending clean mount
+crash> 
+
+
+
+
+RESULT: PASS
+
+
+
+
+=========================================================================================
+TEST 19: Original XFS input-file pipe regression reproducer
+PURPOSE: Reproduce the original real world scenario that initiated my investigation   
+         into the regression introduced by commit aedad47f.
+
+
+-----------
+crash> !cat ../../inputs/xfs-input 
+mount | grep ' xfs '
+log | grep -i xfs
+crash> 
+
+
+-----------
+crash> < ../../inputs/xfs-input | grep -i vda2
+
+
+          \\ ⚠️⚠️⚠️  the command hung 
+
+
+RESULT: FAIL --- Hang reproduced
+
+
+-----------
+crash> < ../../inputs/xfs-input | grep -i vda2
+^C
+crash> 
+
+
+
+
+
+=========================================================================================
+TEST 20: Nested pipeline filtering using memory statistics
+PURPOSE: Reproduce the nested pipeline scenario from my historical RHEL regression   
+         testing and establish current upstream behavior.
+
+
+-----------
+crash> !cat ../../inputs/test-filter
+kmem -i | grep FREE
+kmem -i | grep FREE
+crash> 
+
+
+
+-----------
+crash> < ../../inputs/test-filter | grep SWAP
+
+
+          \\ ⚠️⚠️⚠️  the command hung 
+
+
+RESULT: FAIL --- Hang reproduced
+
+
+
+
+
+
+=========================================================================================
+TEST 21: Consecutive multi-stage inner pipelines
+PURPOSE: Verify that Crash correctly executes consecutive input-file commands   
+          containing multiple pipeline stages without an outer pipe.
+
+-----------
+crash> !cat ../../inputs/test-multistage
+ps | head -1 | grep TASK
+ps | head -1 | grep TASK
+crash> 
+
+
+-----------
+crash> < ../../inputs/test-multistage
+crash> ps | head -1 | grep TASK
+      PID    PPID  CPU/NUMA       TASK        ST  %MEM      VSZ      RSS  COMM
+crash> ps | head -1 | grep TASK
+      PID    PPID  CPU/NUMA       TASK        ST  %MEM      VSZ      RSS  COMM
+crash>
+      
+-----------      
+crash> < ../../inputs/test-multistage
+crash> ps | head -1 | grep TASK
+      PID    PPID  CPU/NUMA       TASK        ST  %MEM      VSZ      RSS  COMM
+crash> ps | head -1 | grep TASK
+      PID    PPID  CPU/NUMA       TASK        ST  %MEM      VSZ      RSS  COMM
+crash> 
+
+
+RESULT: PASS --- 2/2 executions
+
+
+
+
+=========================================================================================
+TEST 22: Early reader termination
+PURPOSE: Evaluate Crash's behavior when a downstream pipeline command terminates    
+         after consuming only the first line of potentially extensive output.
+
+
+-----------
+crash> !cat ../../inputs/test-early-reader
+foreach bt | head -1
+crash> 
+
+
+-----------
+crash> < ../../inputs/test-early-reader
+crash> foreach bt | head -1
+PID: 0        TASK: ffffffff98e11280  CPU/NUMA:    0/0    COMMAND: "swapper/0"
+
+crash> 
+
+
+
+RESULT: PASS
+
+
+
+
+=========================================================================================
+TEST 23: Interrupt combined inner and outer pipelines
+PURPOSE: Verify that interrupting an input-file invocation containing both inner and outer
+         pipelines restores the interactive prompt and cleans up associated child processes.
+
+_________________________
+\\ recording child process state changes
+
+crash-upstream-dev:~# previous=""
+while true; do
+    current=$(pstree -apT 42062)
+    if [[ "$current" != "$previous" ]]; then
+        date '+%Y-%m-%d %H:%M:%S %Z'
+        printf '%s\n\n' "$current"
+        previous="$current"
+    fi
+    sleep 0.25
+done
+
+
+
+-----------
+crash> !cat ../../inputs/test-interrupt-portable
+p init_task.pid | sh -c 'sleep 60; cat'
+crash> 
+
+-----------
+crash> < ../../inputs/test-interrupt-portable | cat > /dev/null
+[...]
+[...]
+[...]
+
+
+_________________________
+crash-upstream-dev:~# while true; do
+    current=$(pstree -apT 42062)
+    if [[ "$current" != "$previous" ]]; then
+        date '+%Y-%m-%d %H:%M:%S %Z'
+        printf '%s\n\n' "$current"
+        previous="$current"
+    fi
+    sleep 0.25
+done
+2026-12-24 23:40:17 EST
+crash,42062/home/crashdev/development/crash/debuginfo/7.3.10-300.fc45.x86_64/usr
+  `-sh,46288 -c -- cat > /dev/null
+      `-cat,46289
+
+
+
+-----------
+crash> < ../../inputs/test-interrupt-portable | cat > /dev/null
+^C
+crash> 
+
+
+_________________________
+crash-upstream-dev:~# while true; do
+    current=$(pstree -apT 42062)
+    if [[ "$current" != "$previous" ]]; then
+        date '+%Y-%m-%d %H:%M:%S %Z'
+        printf '%s\n\n' "$current"
+        previous="$current"
+    fi
+    sleep 0.25
+done
+2026-12-24 23:40:17 EST
+crash,42062/home/crashdev/development/crash/debuginfo/7.3.10-300.fc45.x86_64/usr
+  `-sh,46288 -c -- cat > /dev/null
+      `-cat,46289
+
+2026-12-24 23:41:18 EST
+crash,42062/home/crashdev/development/crash/debuginfo/7.3.10-300.fc45.x86_64/usr
+
+
+
+\\ Observation: I did not observe the inner sleep process during the
+\\ 61 second monitoring interval. I wonder whether the original regression
+\\ might be preventing Crash from reaching the first input-file command
+
+
+
+
+
+RESULT: PARTIAL PASS
+
+I confirmed that Ctrl+C restored the interactive prompt and that
+the observed outer pipeline processes were no longer present in
+the Crash process tree.
+
+However, I did not observe the inner sleep process during testing.
+I could not confirm how Crash handles an interruption while both
+inner and outer pipelines are active.
+
+ 
+=========================================================================================
+TEST 24: Resource cleanup across 1,000 piped input-file commands
+PURPOSE: Determine whether repeated piped input-file commands complete successfully
+         without increasing the open file descriptor count or leaving residual child
+         processes.
+
+
+_________________________
+\\ establishing the pre-test file descriptor baseline
+
+crash-upstream-dev:~# ls -l /proc/42062/fd/
+total 0
+lrwx------. 1 root root 64 Dec 24 22:27 0 -> /dev/pts/4
+lrwx------. 1 root root 64 Dec 24 22:27 1 -> /dev/pts/4
+lr-x------. 1 root root 64 Dec 24 22:43 10 -> 'pipe:[38327]'
+l-wx------. 1 root root 64 Dec 24 22:43 11 -> 'pipe:[38327]'
+lr-x------. 1 root root 64 Dec 24 22:43 12 -> /home/crashdev/development/crash/debuginfo/7.3.10-300.fc45.x86_64/usr/lib/debug/lib/modules/7.3.10-300.fc45.x86_64/vmlinux
+lrwx------. 1 root root 64 Dec 24 22:43 13 -> '/tmp/#4310 (deleted)'
+lrwx------. 1 root root 64 Dec 24 22:27 2 -> /dev/pts/4
+lrwx------. 1 root root 64 Dec 24 22:27 3 -> /dev/null
+lr-x------. 1 root root 64 Dec 24 22:27 4 -> /proc/kcore
+lr-x------. 1 root root 64 Dec 24 22:27 5 -> /home/crashdev/development/crash/debuginfo/7.3.10-300.fc45.x86_64/usr/lib/debug/lib/modules/7.3.10-300.fc45.x86_64/vmlinux
+lr-x------. 1 root root 64 Dec 24 22:27 6 -> 'pipe:[38325]'
+l-wx------. 1 root root 64 Dec 24 22:43 7 -> 'pipe:[38325]'
+lr-x------. 1 root root 64 Dec 24 22:43 8 -> 'pipe:[38326]'
+l-wx------. 1 root root 64 Dec 24 22:43 9 -> 'pipe:[38326]'
+crash-upstream-dev:~# 
+
+
+
+-----------
+crash> !cat ../../inputs/test-stress | head -4
+ps | head -1 | grep TASK
+ps | head -1 | grep TASK
+ps | head -1 | grep TASK
+ps | head -1 | grep TASK
+crash> 
+
+
+-----------
+crash> !uniq -c ../../inputs/test-stress
+   1000 ps | head -1 | grep TASK
+crash> 
+
+
+_________________________
+crash-upstream-dev:~# ls -l /proc/42062/fd/
+total 0
+lrwx------. 1 root root 64 Dec 24 22:27 0 -> /dev/pts/4
+lrwx------. 1 root root 64 Dec 24 22:27 1 -> /dev/pts/4
+lr-x------. 1 root root 64 Dec 24 22:43 10 -> 'pipe:[38327]'
+l-wx------. 1 root root 64 Dec 24 22:43 11 -> 'pipe:[38327]'
+lr-x------. 1 root root 64 Dec 24 22:43 12 -> /home/crashdev/development/crash/debuginfo/7.3.10-300.fc45.x86_64/usr/lib/debug/lib/modules/7.3.10-300.fc45.x86_64/vmlinux
+lrwx------. 1 root root 64 Dec 24 22:43 13 -> '/tmp/#4310 (deleted)'
+lr-x------. 1 root root 64 Dec 24 22:43 14 -> /home/crashdev/development/crash/testing/inputs/test-stress
+l-wx------. 1 root root 64 Dec 24 22:43 15 -> 'pipe:[83810]'
+lrwx------. 1 root root 64 Dec 24 22:27 2 -> /dev/pts/4
+lrwx------. 1 root root 64 Dec 24 22:27 3 -> /dev/null
+lr-x------. 1 root root 64 Dec 24 22:27 4 -> /proc/kcore
+lr-x------. 1 root root 64 Dec 24 22:27 5 -> /home/crashdev/development/crash/debuginfo/7.3.10-300.fc45.x86_64/usr/lib/debug/lib/modules/7.3.10-300.fc45.x86_64/vmlinux
+lr-x------. 1 root root 64 Dec 24 22:27 6 -> 'pipe:[38325]'
+l-wx------. 1 root root 64 Dec 24 22:43 7 -> 'pipe:[38325]'
+lr-x------. 1 root root 64 Dec 24 22:43 8 -> 'pipe:[38326]'
+l-wx------. 1 root root 64 Dec 24 22:43 9 -> 'pipe:[38326]'
+crash-upstream-dev:~# 
+
+
+
+-----------
+crash> < ../../inputs/test-stress | cat > /dev/null
+
+          \\ ⚠️⚠️⚠️  the command hung 
+
+
+RESULT: FAIL --- Hang reproduced
+
+
+
+_________________________
+crash-upstream-dev:~# eu-stack -1 -v -p 42062 | head -25
+TID 42062:
+#0  0x00007f61576f6342     __syscall_cancel_arch - /usr/lib64/libc.so.6
+    ../sysdeps/unix/sysv/linux/x86_64/syscall_cancel.S:56
+#1  0x00007f6157773013 - 1 internal_syscall_cancel - /usr/lib64/libc.so.6
+    ../sysdeps/unix/sysv/linux/sysdep-cancel.h:53:12
+#2  0x00007f6157773013 - 1 syscall_cancel - /usr/lib64/libc.so.6
+    ../sysdeps/unix/sysv/linux/sysdep-cancel.h:79:16
+#3  0x00007f6157773013 - 1 __GI___select - /usr/lib64/libc.so.6
+    ../sysdeps/unix/sysv/linux/select.c:69:11
+#4  0x0000000000ded781 - 1 stall - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/tools.c:6505:16
+#5  0x0000000000eef4d5 - 1 wait_for_children - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/cmdline.c:2282:3
+#6  0x0000000000ef40f1 - 1 restore_ifile_sanity - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/cmdline.c:1292:2
+#7  0x0000000000ef40f1 - 1 exec_input_file - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/cmdline.c:1455:3
+#8  0x0000000000dd9c70 - 1 main_loop - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/main.c:852:3
+#9  0x0000000000c0755a - 1 captured_main - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/gdb-16.2/gdb/main.c:1375:12
+#10 0x0000000000c0755a - 1 gdb_main(captured_main_args*) - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/gdb-16.2/gdb/main.c:1408:21
+#11 0x0000000000c075c5 - 1 gdb_main_entry - /home/crashdev/development/crash/builds/upstream-852e850/crash
+    /home/crashdev/development/crash/builds/upstream-852e850/gdb-16.2/gdb/main.c:1435:19
+crash-upstream-dev:~# 
+
+
+
+
+
+RESULT: BLOCKED ---- The known upstream regression aedad47f prevents meaningful
+                     stress testing of repeated pipeline execution.
+
+=========================================================================================
+
+
+
+
+(END)
